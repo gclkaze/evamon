@@ -126,7 +126,7 @@ func (inst *WidgetService) runStream(msgID string, streamPort int) error {
 		return err
 	}
 	streamURL := fmt.Sprintf("ws://%s:%d/ws", endpoint.Hostname, streamPort)
-	client := wsclient.NewWSClient(streamURL, inst.setup.GetToken(), inst.logger)
+	client := wsclient.NewWSClient(streamURL, inst.setup.GetToken(), inst.logger).WithTokenError(inst.setup.GetTokenError())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := client.Connect(ctx); err != nil {

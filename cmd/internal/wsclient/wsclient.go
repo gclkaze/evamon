@@ -12,10 +12,11 @@ import (
 )
 
 type Client struct {
-	url    string
-	token  string
-	logger output.Printer
-	conn   *websocket.Conn
+	url      string
+	token    string
+	logger   output.Printer
+	tokenErr error
+	conn     *websocket.Conn
 }
 
 func NewWSClient(url string, token string, logger output.Printer) *Client {
@@ -26,11 +27,25 @@ func NewWSClient(url string, token string, logger output.Printer) *Client {
 	}
 }
 
+// WithTokenError makes Connect fail with err (the user-facing "token file not found"
+// message) instead of dialing without a token. A nil err changes nothing.
+func (c *Client) WithTokenError(err error) *Client {
+	c.tokenErr = err
+	return c
+}
+
 func (c *Client) Connect(ctx context.Context) error {
+	if c.token == "" && c.tokenErr != nil {
+		if c.logger != nil {
+			c.logger.Error(c.tokenErr)
+		}
+		return c.tokenErr
+	}
 	if c.logger != nil {
 		c.logger.VerboseInfo("[ws] connecting to " + c.url)
 	}
 
+	// No Origin header: evacron refuses any connection that carries one.
 	opts := &websocket.DialOptions{HTTPHeader: http.Header{}}
 	if c.token != "" {
 		opts.HTTPHeader.Set("Authorization", "Bearer "+c.token)

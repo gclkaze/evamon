@@ -10,6 +10,7 @@ import (
 type MainSetup interface {
 	GetEndpointResolver() *config.EndpointResolver
 	GetToken() string
+	GetTokenError() error
 	GetProperties() *properties.Properties
 	GetPrinter() output.Printer
 	GetWSClient() *wsclient.Client
