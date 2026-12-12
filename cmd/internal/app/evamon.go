@@ -30,6 +30,7 @@ type Evamon struct {
 	ep              *config.Endpoint
 	client          *wsclient.Client
 	token           string
+	tokenErr        error
 	viewService     *services.ViewService
 	registryService *services.ProjectsRegistryService
 }
@@ -49,6 +50,11 @@ func (inst *Evamon) SetProjectRegistryService(registryService *services.Projects
 func (inst Evamon) GetToken() string {
 	return inst.token
 }
+
+// GetTokenError is why no token was loaded (nil when there is one); its text is for the user.
+func (inst Evamon) GetTokenError() error {
+	return inst.tokenErr
+}
 func (inst Evamon) GetProperties() *properties.Properties {
 	return inst.properties
 }
@@ -65,7 +71,7 @@ func (inst Evamon) GetWSClient() *wsclient.Client {
 	if inst.client != nil {
 		return inst.client
 	}
-	inst.client = wsclient.NewWSClient(inst.ep.WSURL(), inst.token, inst.logger)
+	inst.client = wsclient.NewWSClient(inst.ep.WSURL(), inst.token, inst.logger).WithTokenError(inst.tokenErr)
 	return inst.client
 	/*	if err := client.Connect(context.Background()); err != nil {
 		return
@@ -109,12 +115,15 @@ func (inst *Evamon) Init() error {
 
 	inst.ep = &ep
 
-	token, err := auth.NewTokenLoader(inst.properties, "auth.token_file").LoadToken()
+	// evacron's local token (BL-357). A missing or unreadable file is not fatal here: the
+	// error is kept and shown when evamon tries to connect. The token is never logged.
+	token, err := auth.LoadToken()
 	if err != nil {
-		inst.logger.Error(fmt.Errorf("couldn't load token file"))
-		return nil
+		inst.tokenErr = err
+		inst.logger.Error(err)
+	} else {
+		inst.token = token
 	}
-	inst.token = token
 
 	err = inst.setupFolders()
 	if err != nil {
