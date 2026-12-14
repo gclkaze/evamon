@@ -1,0 +1,94 @@
+name: CI
+
+# BL-374. evamon is a Fyne (cgo) desktop tool, so it can't call eva-platform's
+# reusable go.yml: that workflow installs no GL/X11 headers and the build would fail on
+# Linux. This job has the same steps as go.yml (Go line of go.mod, private-modules
+# token setup, build, vet, test) plus the apt step for the Fyne headers.
+on:
+  pull_request:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: build, vet, test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOPRIVATE: github.com/gclkaze/*
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The newest patch release of the Go line go.mod names (go 1.25.3 -> 1.25.x).
+      - name: Go line of the module
+        id: go-line
+        run: |
+          line=$(sed -n 's/^go \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' go.mod | head -n 1)
+          if [ -z "$line" ]; then
+            echo "::error::go.mod in '$PWD' has no go directive"
+            exit 1
+          fi
+          echo "version=$line" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go-line.outputs.version }}
+          check-latest: true
+          cache-dependency-path: go.mod
+
+      # Fyne's cgo build needs a C compiler and the GL and X11 development headers
+      # (the Ubuntu list of Fyne's "Getting started"). Nothing is run: build and unit
+      # tests only.
+      - name: Fyne build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc libgl1-mesa-dev xorg-dev
+
+      # Same step as go.yml: the github.com/gclkaze modules go.mod requires are tried
+      # without credentials first (tafexpr and evalang-globals are public today); the
+      # token is used only if one can't be read that way.
+      - name: Private modules
+        env:
+          EVA_MODULES_TOKEN: ${{ secrets.EVA_MODULES_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          mapfile -t repos < <(go mod edit -json | jq -r '[.Require[]?.Path | select(startswith("github.com/gclkaze/")) | split("/")[0:3] | join("/")] | unique[]')
+          private=()
+          for repo in "${repos[@]}"; do
+            git ls-remote --quiet "https://$repo" HEAD >/dev/null 2>&1 || private+=("$repo")
+          done
+          if [ "${#private[@]}" -eq 0 ]; then
+            echo "go.mod requires no private module: EVA_MODULES_TOKEN is not needed."
+            exit 0
+          fi
+          if [ -z "$EVA_MODULES_TOKEN" ]; then
+            echo "::error title=EVA_MODULES_TOKEN is not set::go.mod requires private modules (${private[*]}) and the secret EVA_MODULES_TOKEN is empty. Set it on this repo (Settings > Secrets and variables > Actions); see docs/ci.md in eva-platform. A pull request from a fork or from Dependabot gets no Actions secrets."
+            exit 1
+          fi
+          git config --global url."https://x-access-token:${EVA_MODULES_TOKEN}@github.com/gclkaze/".insteadOf "https://github.com/gclkaze/"
+          unread=()
+          for repo in "${private[@]}"; do
+            git ls-remote --quiet "https://$repo" HEAD >/dev/null 2>&1 || unread+=("$repo")
+          done
+          if [ "${#unread[@]}" -ne 0 ]; then
+            echo "::error title=EVA_MODULES_TOKEN cannot read a module::The token in EVA_MODULES_TOKEN cannot read ${unread[*]}. It must be a fine-grained token with Contents: read on every private module repo, and not expired."
+            exit 1
+          fi
+          echo "EVA_MODULES_TOKEN reads: ${private[*]}"
+
+      # -o /dev/null: the main package would otherwise leave its binary in the checkout.
+      - name: Build
+        run: go build -o /dev/null ./...
+
+      # No generated code in this repo, so nothing is excluded from vet.
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 ./...
